@@ -9,6 +9,8 @@ import { calendar } from "./reports/calendar.js";
 import { queue,receipt } from "./reports/handoff.js";
 import { continuity } from "./reports/continuity.js";
 import { table } from "./reports/coverage-table.js";
+import { auditLedger,bookBatch,readLedger,withdrawVisit } from "./reports/ledger.js";
+import { issueVisitBatch,verifyVisitReconciliation } from "./reports/reconcile.js";
 import { int } from "./training/fields.js";
 
 const schema={
@@ -16,9 +18,13 @@ const schema={
   cutoff:{type:"string"},name:{type:"string"},width:{type:"string",default:"65536"},
   applications:{type:"string"},publisher:{type:"string"},reviewer:{type:"string"},
   station:{type:"string"},ref:{type:"string"},archive:{type:"string"},prior:{type:"string"},out:{type:"string"},
+  ledger:{type:"string"},reason:{type:"string"},now:{type:"string"},dir:{type:"string"},
+  visit:{type:"string"},
 } as const;
 type Choices=Partial<Record<keyof typeof schema,string>>;
-const operations=["preview","station","trace","issue","verify","original","compare","reserves","queue","receipt","calendar","continuity","table"];
+const operations=["preview","station","trace","issue","verify","original","compare","reserves","queue",
+  "receipt","calendar","plan","continuity","table","book","withdraw","cancel","visit-cancel",
+  "ledger-audit","audit-ledger","reconcile","visit-verify"];
 
 function required(args:Choices,key:keyof Choices) {
   const value=args[key];
@@ -38,6 +44,19 @@ export async function start(input:string[]) {
     print(compare(await readJSON(required(values,"prior")),await readJSON(required(values,"archive"))));
     return 0;
   }
+  if (operation==="withdraw" || operation==="cancel" || operation==="visit-cancel") {
+    const now=int(required(values,"now"),"now",0,1_000_000);
+    const event=await withdrawVisit(required(values,"ledger"),required(values,"visit"),
+      required(values,"reason"),now);
+    print(event);
+    return 0;
+  }
+  if (operation==="ledger-audit" || operation==="audit-ledger") {
+    const ledger=await readLedger(required(values,"ledger"));
+    if (!ledger) throw new Error("ledger does not exist: "+required(values,"ledger"));
+    print(auditLedger(ledger,required(values,"ledger")));
+    return 0;
+  }
   const sources=await load(required(values,"manifest"),int(values.width,"width",1,1048576));
   if (operation==="original") {
     const result=cited(await readJSON(required(values,"archive")),sources,required(values,"ref"));
@@ -46,6 +65,11 @@ export async function start(input:string[]) {
   }
   if (operation==="verify") {
     const result=verify(await readJSON(required(values,"archive")),sources);
+    print(result);
+    return result.verified ? 0:3;
+  }
+  if (operation==="visit-verify") {
+    const result=verifyVisitReconciliation(await readJSON(required(values,"archive")),sources);
     print(result);
     return result.verified ? 0:3;
   }
@@ -76,8 +100,23 @@ export async function start(input:string[]) {
     print(receipt(view,required(values,"publisher")));
     return 0;
   }
-  if (operation==="calendar") {
+  if (operation==="calendar" || operation==="plan") {
     print(calendar(view,await readJSON(required(values,"applications"))));
+    return 0;
+  }
+  if (operation==="book") {
+    const result=await bookBatch(view,await readJSON(required(values,"applications")),
+      required(values,"ledger"),values.name??"batch",values.dir);
+    print(result);
+    return 0;
+  }
+  if (operation==="reconcile") {
+    const applications=await readJSON(required(values,"applications"));
+    const plan=calendar(view,applications);
+    const receipt=issueVisitBatch(view,plan,applications,required(values,"name"));
+    await publish(required(values,"out"),receipt);
+    print({label:receipt.body.label,checksum:receipt.checksum,
+      confirmed:plan.confirmed.length,declined:plan.declined.length,out:required(values,"out")});
     return 0;
   }
   if (operation==="continuity") {

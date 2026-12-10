@@ -108,7 +108,7 @@ test("current review queue can show stale exact-version proofs without another i
   assert.equal(issued.submitted.length,0);
 });
 
-test("whole-line planning blocks overlap only for stations actually visited",()=>{
+test("dual-route calendar seals stations and duty groups without moving earlier orders",()=>{
   const view=inspect(rule,sample(),query);
   const requests=[
     {id:"First",start:0,end:36,duration:8,stations:["River","Hill"]},
@@ -117,14 +117,48 @@ test("whole-line planning blocks overlap only for stations actually visited",()=
     {id:"Late",start:30,end:50,duration:8,stations:["River","Hill"]},
   ];
   const result=calendar(view,requests);
+  assert.equal(result.mode,"dual-route");
   assert.deepEqual(result.assignments.map(row=>row.allocated),[
-    {start:12,end:20},{start:20,end:30},{start:20,end:30},null,
+    {start:12,end:20},{start:20,end:30},null,null,
+  ]);
+  assert.deepEqual(result.confirmed,["First","RiverOnly"]);
+  assert.deepEqual(result.declined.map(row=>row.visit),["Other","Late"]);
+  const first=result.assignments[0];
+  assert.deepEqual(first.stations,["Hill","River"]);
+  assert.deepEqual(first.routes!.map(route=>[route.station,route.lanes,route.teams,
+    route.trials.map(trial=>trial.name)]),[
+    ["Hill",["H1","H2"],["Amber","Night"],["HillOne","HillTwo"]],
+    ["River",["R1","R2"],["Amber","Dawn"],["RiverOne","RiverTwo"]],
+  ]);
+  assert.deepEqual(first.groups,["Amber","Dawn","Night"]);
+  const riverOnly=result.assignments[1];
+  assert.deepEqual(riverOnly.allocated,{start:20,end:30});
+  assert.deepEqual(riverOnly.routes!.map(route=>[route.station,route.lanes,route.teams]),[
+    ["River",["R1","R2"],["Amber","Dawn"]],
+  ]);
+  const other=result.assignments[2];
+  assert.equal(other.status,"declined");
+  assert.equal(other.routes,null);
+  assert.ok(other.decline!.conflicts.some(note=>note.kind==="group" && note.group==="Amber" &&
+    note.visit==="RiverOnly" && deepEqualWindow(note.window,{start:20,end:30})));
+  assert.ok(other.decline!.conflicts.some(note=>note.kind==="station" && note.station==="Hill" &&
+    note.visit==="First"));
+  assert.ok(result.assignments[3].decline!.conflicts.some(note=>note.kind==="route" &&
+    note.station==="Hill"));
+  assert.deepEqual(result.usage.map(row=>[row.station,row.windows]),[
+    ["Hill",[{start:12,end:20}]],["River",[{start:12,end:30}]],
+  ]);
+  assert.deepEqual(result.groupUsage.map(row=>[row.group,row.windows]),[
+    ["Amber",[{start:12,end:30}]],["Dawn",[{start:12,end:30}]],["Night",[{start:12,end:20}]],
   ]);
   assert.ok(result.assignments[3].stationLimits.every(row=>row.windows[0].start===30));
-  assert.deepEqual(result.usage.map(row=>row.windows),[[{start:12,end:30}],[{start:12,end:30}]]);
   assert.throws(()=>calendar(view,[requests[0],requests[0]]),/duplicate visit/);
   assert.throws(()=>calendar(view,[{...requests[0],stations:["Gone"]}]),/unknown requested station/);
 });
+
+function deepEqualWindow(actual:{start:number;end:number}|undefined,expected:{start:number;end:number}) {
+  return !!actual && actual.start===expected.start && actual.end===expected.end;
+}
 
 test("handover report and coverage table agree across touching trials",()=>{
   const view=inspect(rule,sample(),query);
